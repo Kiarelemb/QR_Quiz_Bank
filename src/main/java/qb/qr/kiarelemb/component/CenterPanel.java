@@ -1,31 +1,33 @@
 package qb.qr.kiarelemb.component;
 
+import method.qr.kiarelemb.utils.QRLoggerUtils;
 import qb.qr.kiarelemb.MainWindow;
 import qb.qr.kiarelemb.quiz.model.Question;
 import qb.qr.kiarelemb.quiz.model.QuestionOption;
 import qb.qr.kiarelemb.quiz.model.SearchField;
 import qb.qr.kiarelemb.quiz.service.QuizBankService;
+import qb.qr.kiarelemb.quiz.ui.DocxImportWizard;
+import qb.qr.kiarelemb.quiz.ui.QuestionEditPanel;
 import swing.qr.kiarelemb.basic.*;
 import swing.qr.kiarelemb.inter.QRActionRegister;
 import swing.qr.kiarelemb.listener.QRDocumentListener;
 import swing.qr.kiarelemb.utils.QRClearableTextField;
-import swing.qr.kiarelemb.window.enhance.QROpinionDialog;
+import swing.qr.kiarelemb.utils.QRComponentUtils;
+import swing.qr.kiarelemb.window.enhance.QRSmallTipShow;
 import swing.qr.kiarelemb.window.utils.QRFileSelectDialog;
 
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.table.AbstractTableModel;
-import java.awt.BorderLayout;
-import java.awt.Dimension;
-import java.awt.FlowLayout;
-import java.awt.Font;
-import java.awt.GridLayout;
-import java.awt.event.ActionEvent;
+import java.awt.*;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * @author Kiarelemb
@@ -35,6 +37,7 @@ import java.util.Map;
  * @create 2026/6/20 06:41
  */
 public class CenterPanel extends QRPanel {
+	private static final Logger logger = QRLoggerUtils.getLogger(CenterPanel.class);
 	public static final CenterPanel CENTER_PANEL = new CenterPanel();
 
 	public final QRTextField searchField;
@@ -49,13 +52,14 @@ public class CenterPanel extends QRPanel {
 	private final Map<Long, Question> cart = new LinkedHashMap<>();
 	private final QRLabel statusLabel = new QRLabel("就绪");
 	private final Timer searchTimer;
+	private boolean autoSelectFirstResult;
 
 	private List<Question> currentQuestions = new ArrayList<>();
 
 	private CenterPanel() {
 		super();
 		setLayout(new BorderLayout(12, 12));
-		setBorder(BorderFactory.createEmptyBorder(14, 14, 14, 14));
+		setBorder(BorderFactory.createEmptyBorder(7, 7, 7, 7));
 
 		clearableTextField = new QRClearableTextField(false);
 		this.searchField = clearableTextField.textField;
@@ -79,34 +83,36 @@ public class CenterPanel extends QRPanel {
 				showSelectedQuestion();
 			}
 		});
-		SwingUtilities.invokeLater(this::search);
+		textPane.setText("请输入关键词搜索题目，或在下方最近题目列表中选择一题查看。");
+		SwingUtilities.invokeLater(this::loadInitialList);
 	}
 
 	private QRPanel buildTopPanel() {
 		QRPanel panel = new QRPanel(false, new BorderLayout(8, 8));
 		QRPanel searchPanel = new QRPanel(false, new BorderLayout(8, 8));
+
+		searchFieldBox.setPreferredSize(new Dimension(100, 35));
+		matchBox.setPreferredSize(new Dimension(130, 35));
+
 		searchPanel.add(searchFieldBox, BorderLayout.WEST);
 		searchPanel.add(clearableTextField, BorderLayout.CENTER);
 		searchPanel.add(matchBox, BorderLayout.EAST);
 
-		QRPanel buttonPanel = new QRPanel(false, new FlowLayout(FlowLayout.RIGHT, 3, 0));
+		QRPanel buttonPanel = new QRPanel(false, new FlowLayout(FlowLayout.RIGHT, 5, 0));
 
 		Dimension buttonSize = new Dimension(100, 35);
-		addButtonAction(buttonPanel, new QRRoundButton("导入试卷"), buttonSize, _ -> importDocx());
-		addButtonAction(buttonPanel, new QRRoundButton("导入答题"),buttonSize, _ -> importAnswerCsv());
-		addButtonAction(buttonPanel, new QRRoundButton("加入候选"),buttonSize, _ -> addSelectedToCart());
-		addButtonAction(buttonPanel, new QRRoundButton("备份数据"),buttonSize, _ -> backupDatabase());
+		QRComponentUtils.addButtonAction(buttonPanel, new QRRoundButton("新增题目"), buttonSize, _ -> addQuestion());
+		QRComponentUtils.addButtonAction(buttonPanel, new QRRoundButton("编辑题目"), buttonSize, _ -> editSelectedQuestion());
+		QRComponentUtils.addButtonAction(buttonPanel, new QRRoundButton("加入候选"), buttonSize, _ -> addSelectedToCart());
 
 		panel.add(searchPanel, BorderLayout.CENTER);
 		panel.add(buttonPanel, BorderLayout.EAST);
-		panel.setPreferredSize(760, 42);
 		return panel;
 	}
 
 	private QRSplitPane buildCenterSplitPane() {
-		textPane.setEditable(false);
+		textPane.setEditableFalseButCursorEdit();
 		textPane.setLineWrap(true);
-		textPane.setFont(textPane.getFont().deriveFont(Font.PLAIN, 17f));
 		textPane.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
 
 		resultTable.setQRTableSelectionMode(QRTable.QRTableSelectionMode.SINGLE_ROW);
@@ -120,15 +126,16 @@ public class CenterPanel extends QRPanel {
 		resultTable.getColumnModel().getColumn(4).setPreferredWidth(90);
 
 		QRSplitPane leftSplit = new QRSplitPane(QRSplitPane.VERTICAL_SPLIT);
-		leftSplit.setTopComponent(textPane.addScrollPane());
+		leftSplit.setTopComponent(textPane.addInternalScrollPane());
 		leftSplit.setBottomComponent(resultTable.addScrollPane());
-		leftSplit.setResizeWeight(0.68);
+		leftSplit.setResizeWeight(0.25);
+		leftSplit.setDividerLocation(280);
 		leftSplit.setBorder(null);
 
 		QRSplitPane mainSplit = new QRSplitPane(QRSplitPane.HORIZONTAL_SPLIT);
 		mainSplit.setLeftComponent(leftSplit);
 		mainSplit.setRightComponent(buildCartPanel());
-		mainSplit.setResizeWeight(0.78);
+		mainSplit.setResizeWeight(0.85);
 		mainSplit.setBorder(null);
 		return mainSplit;
 	}
@@ -137,16 +144,15 @@ public class CenterPanel extends QRPanel {
 		QRPanel panel = new QRPanel(false, new BorderLayout(8, 8));
 		panel.setPreferredSize(new Dimension(260, 500));
 		QRLabel title = new QRLabel("导出候选车");
-		title.setFont(title.getFont().deriveFont(Font.BOLD, 16f));
 		cartList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
 
 		QRPanel buttons = new QRPanel(false, new GridLayout(0, 1, 6, 6));
 
 		Dimension buttonSize = new Dimension(120, 35);
-		addButtonAction(buttons, new QRRoundButton("移除选中"), buttonSize, _ -> removeSelectedFromCart());
-		addButtonAction(buttons, new QRRoundButton("清空候选车"), buttonSize, _ -> clearCart());
-		addButtonAction(buttons, new QRRoundButton("导出 CSV"), buttonSize, _ -> exportCart("csv"));
-		addButtonAction(buttons, new QRRoundButton("导出 docx"), buttonSize, _ -> exportCart("docx"));
+		QRComponentUtils.addButtonAction(buttons, new QRRoundButton("移除选中"), buttonSize, _ -> removeSelectedFromCart());
+		QRComponentUtils.addButtonAction(buttons, new QRRoundButton("清空候选车"), buttonSize, _ -> clearCart());
+		QRComponentUtils.addButtonAction(buttons, new QRRoundButton("导出 CSV"), buttonSize, _ -> exportCart("csv"));
+		QRComponentUtils.addButtonAction(buttons, new QRRoundButton("导出 docx"), buttonSize, _ -> exportCart("docx"));
 
 		panel.add(title, BorderLayout.NORTH);
 		panel.add(cartList.addScrollPane(), BorderLayout.CENTER);
@@ -154,25 +160,53 @@ public class CenterPanel extends QRPanel {
 		return panel;
 	}
 
-	private void addButtonAction(QRPanel buttons, QRRoundButton button, Dimension dimension, QRActionRegister<ActionEvent> action) {
-		buttons.add(button);
-		button.setPreferredSize(dimension);
-		button.addClickAction(action);
+	private void addQuestion() {
+		new QuestionEditPanel(MainWindow.INSTANCE, this::refreshLatestList).setVisible(true);
+	}
+
+	private void editSelectedQuestion() {
+		int row = resultTable.getSelectedRow();
+		if (row < 0 || row >= currentQuestions.size()) {
+			showMessage("请先在结果表中选中一道题。");
+			return;
+		}
+		new QuestionEditPanel(MainWindow.INSTANCE, currentQuestions.get(row), this::refreshLatestList).setVisible(true);
 	}
 
 	private void search() {
-		String keyword = searchField.getText();
+		autoSelectFirstResult = true;
+		searchInternal(false);
+	}
+
+	private void loadInitialList() {
+		autoSelectFirstResult = false;
+		searchInternal(true);
+	}
+
+	private void refreshLatestList() {
+		autoSelectFirstResult = false;
+		searchInternal(true);
+	}
+
+	private void searchInternal(boolean latestOnly) {
+		String keyword = latestOnly ? "" : searchField.getText();
 		SearchField field = selectedSearchField();
 		boolean exact = matchBox.getSelectedIndex() == 1;
-		runTask("正在搜索...", () -> service.search(keyword, field == null ? SearchField.ALL : field, exact), questions -> {
-			currentQuestions = questions;
-			tableModel.setQuestions(questions);
-			if (!questions.isEmpty()) {
+		runTask("正在搜索...", () -> {
+			List<Question> questions = service.search(keyword, field == null ? SearchField.ALL : field, exact);
+			return new SearchResult(questions, service.countQuestions());
+		}, result -> {
+			currentQuestions = result.questions();
+			tableModel.setQuestions(result.questions());
+			resultTable.clearSelection();
+			if (autoSelectFirstResult && !result.questions().isEmpty()) {
 				resultTable.setRowSelectionInterval(0, 0);
-			} else {
+			} else if (autoSelectFirstResult) {
 				textPane.setText("没有找到匹配题目。");
 			}
-			statusLabel.setText("找到 " + questions.size() + " 道题");
+			statusLabel.setText((latestOnly || keyword == null || keyword.trim().isEmpty())
+					? "题库共 " + result.total() + " 道题"
+					: "找到 " + result.questions().size() + " 道题，题库共 " + result.total() + " 道题");
 		});
 	}
 
@@ -213,21 +247,18 @@ public class CenterPanel extends QRPanel {
 		statusLabel.setText("候选车已清空");
 	}
 
-	private void importDocx() {
+	public void importDocx() {
 		Path file = chooseOpenFile("选择 docx 试卷", "docx");
 		if (file == null) return;
-		runTask("正在导入试卷...", () -> service.importDocx(file), count -> {
-			statusLabel.setText("已导入 " + count + " 道题");
-			search();
-		});
+		new DocxImportWizard(MainWindow.INSTANCE, file, this::refreshLatestList).setVisible(true);
 	}
 
-	private void importAnswerCsv() {
-		Path file = chooseOpenFile("选择答题记录 CSV", "csv");
+	public void importAnswerCsv() {
+		Path file = chooseOpenFile("选择答题记录 CSV/Excel", "csv", "xlsx", "xls");
 		if (file == null) return;
-		runTask("正在导入答题记录...", () -> service.importAnswerCsv(file), count -> {
+		runTask("正在导入答题记录...", () -> service.importAnswerFile(file), count -> {
 			statusLabel.setText("已导入 " + count + " 条答题记录");
-			search();
+			refreshLatestList();
 		});
 	}
 
@@ -249,7 +280,7 @@ public class CenterPanel extends QRPanel {
 		}, path -> statusLabel.setText("已导出：" + path));
 	}
 
-	private void backupDatabase() {
+	public void backupDatabase() {
 		Path file = chooseSaveFile("备份题库数据库", "db");
 		if (file == null) return;
 		runTask("正在备份数据库...", () -> {
@@ -259,7 +290,12 @@ public class CenterPanel extends QRPanel {
 	}
 
 	private Path chooseOpenFile(String title, String extension) {
-		QRFileSelectDialog dialog = new QRFileSelectDialog(MainWindow.INSTANCE, QRFileSelectDialog.SelectMode.FILE_ONLY, extension.toUpperCase() + " 文件", extension);
+		return chooseOpenFile(title, new String[]{extension});
+	}
+
+	private Path chooseOpenFile(String title, String... extensions) {
+		String description = String.join("/", extensions).toUpperCase() + " 文件";
+		QRFileSelectDialog dialog = new QRFileSelectDialog(MainWindow.INSTANCE, QRFileSelectDialog.SelectMode.FILE_ONLY, description, extensions);
 		dialog.setTitle(title);
 		dialog.setVisible(true);
 		return dialog.selectedSucceeded() ? dialog.selectedFile().toPath() : null;
@@ -292,8 +328,20 @@ public class CenterPanel extends QRPanel {
 			protected void done() {
 				try {
 					success.accept(get());
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					statusLabel.setText("操作已中断");
+					logger.log(Level.WARNING, message + " 中断", e);
+					showMessage("操作已中断。");
+				} catch (ExecutionException e) {
+					Throwable cause = e.getCause() == null ? e : e.getCause();
+					statusLabel.setText("操作失败：" + cause.getMessage());
+					logger.log(Level.WARNING, message + " 失败", cause);
+					showMessage("操作失败：\n" + cause.getMessage());
 				} catch (Exception e) {
-					statusLabel.setText("操作失败");
+					statusLabel.setText("操作失败：" + e.getMessage());
+					logger.log(Level.WARNING, message + " 失败", e);
+					showMessage("操作失败：\n" + e.getMessage());
 				}
 			}
 		}.execute();
@@ -302,21 +350,71 @@ public class CenterPanel extends QRPanel {
 	private String formatQuestion(Question question) {
 		StringBuilder builder = new StringBuilder();
 		builder.append("#").append(question.id()).append("  ").append(question.type().title()).append('\n');
-		if (question.sourceId() != null && !question.sourceId().isBlank()) {
-			builder.append("原题号：").append(question.sourceId()).append('\n');
+		if (question.scope() != null && !question.scope().isBlank()) {
+			builder.append("范围：").append(question.scope()).append('\n');
 		}
 		builder.append('\n').append(question.stem()).append("\n\n");
-		for (QuestionOption option : question.options()) {
-			builder.append(option.label()).append(". ").append(option.content());
-			if (option.correct()) builder.append("  √");
-			builder.append('\n');
+		if (!question.children().isEmpty()) {
+			for (Question child : question.children()) {
+				builder.append("【").append(child.displayOrder()).append("】").append(child.stem()).append('\n');
+				for (QuestionOption option : child.options()) {
+					builder.append(option.label()).append(". ").append(option.content());
+					if (option.correct()) builder.append("  √");
+					builder.append('\n');
+				}
+				builder.append("答案：").append(nullText(child.answer())).append("\n\n");
+				appendStats(builder, child, "小题统计");
+				if (!child.stats().optionDistribution().isEmpty()) {
+					builder.append("\n小题答案分布：").append(displayDistribution(child.stats().optionDistribution())).append("\n\n");
+				}
+			}
+		} else {
+			for (QuestionOption option : question.options()) {
+				builder.append(option.label()).append(". ").append(option.content());
+				if (option.correct()) builder.append("  √");
+				builder.append('\n');
+			}
 		}
 		builder.append("\n答案：").append(nullText(question.answer())).append('\n');
 		builder.append("考点：").append(nullText(question.knowledgePoint())).append('\n');
 		builder.append("难度：").append(nullText(question.difficulty())).append('\n');
-		builder.append("来源：").append(nullText(question.sourceName())).append('\n');
-		builder.append("\n统计：作答 ").append(question.stats().totalCount()).append(" 次，正确率 ").append(String.format("%.2f%%", question.stats().correctRate())).append("\n选项分布：").append(question.stats().optionDistribution());
+
+		appendStats(builder, question, "统计");
+		if (!question.stats().optionDistribution().isEmpty()) {
+			builder.append("\n选项分布：").append(displayDistribution(question.stats().optionDistribution()));
+		}
 		return builder.toString();
+	}
+
+	private void appendStats(StringBuilder builder, Question question, String label) {
+		if (question.stats().totalCount() > 0) {
+			builder.append("\n").append(label).append("：作答 ")
+					.append(question.stats().totalCount())
+					.append(" 次，正确率 ")
+					.append(String.format("%.2f%%", question.stats().correctRate()));
+		}
+	}
+
+	private String displayDistribution(Map<String, Integer> distribution) {
+		Map<String, Integer> display = new LinkedHashMap<>();
+		for (Map.Entry<String, Integer> entry : distribution.entrySet()) {
+			display.put(displayAnswerValue(entry.getKey()), entry.getValue());
+		}
+		return display.toString();
+	}
+
+	private String displayAnswerValue(String value) {
+		if (value == null) {
+			return "";
+		}
+		if ("Z".equalsIgnoreCase(value.trim())) {
+			return "空答";
+		}
+		int split = value.indexOf(':');
+		if (split > 0 && split < value.length() - 1 && "Z".equalsIgnoreCase(value.substring(split + 1).trim())) {
+			return value.substring(0, split + 1) + "空答";
+		}
+		return value;
 	}
 
 	private String shortText(String text, int max) {
@@ -329,7 +427,8 @@ public class CenterPanel extends QRPanel {
 	}
 
 	private void showMessage(String message) {
-		QROpinionDialog.messageTellShow(MainWindow.INSTANCE, message);
+//		QROpinionDialog.messageTellShow(MainWindow.INSTANCE, message);
+		QRSmallTipShow.display(MainWindow.INSTANCE, message);
 	}
 
 	private SearchField selectedSearchField() {
@@ -350,6 +449,9 @@ public class CenterPanel extends QRPanel {
 	@FunctionalInterface
 	private interface Success<T> {
 		void accept(T value);
+	}
+
+	private record SearchResult(List<Question> questions, int total) {
 	}
 
 	private static class QuestionTableModel extends AbstractTableModel {

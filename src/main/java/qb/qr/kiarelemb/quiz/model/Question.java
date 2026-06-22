@@ -12,16 +12,19 @@ import java.util.List;
  **/
 public class Question {
 	private long id;
-	private String sourceId;
+	private Long parentId;
+	private String externalId;
+	private int displayOrder;
+	private String scope;
 	private QuestionType type = QuestionType.OTHER;
 	private String stem;
 	private String answer;
 	private String analysis;
 	private String knowledgePoint;
 	private String difficulty;
-	private String sourceName;
 	private LocalDateTime createdAt;
 	private final List<QuestionOption> options = new ArrayList<>();
+	private final List<Question> children = new ArrayList<>();
 	private QuestionStats stats = new QuestionStats();
 
 	public long id() {
@@ -33,12 +36,36 @@ public class Question {
 		this.stats.setQuestionId(id);
 	}
 
-	public String sourceId() {
-		return sourceId;
+	public Long parentId() {
+		return parentId;
 	}
 
-	public void setSourceId(String sourceId) {
-		this.sourceId = sourceId;
+	public void setParentId(Long parentId) {
+		this.parentId = parentId;
+	}
+
+	public String externalId() {
+		return externalId;
+	}
+
+	public void setExternalId(String externalId) {
+		this.externalId = externalId;
+	}
+
+	public int displayOrder() {
+		return displayOrder;
+	}
+
+	public void setDisplayOrder(int displayOrder) {
+		this.displayOrder = displayOrder;
+	}
+
+	public String scope() {
+		return scope;
+	}
+
+	public void setScope(String scope) {
+		this.scope = scope;
 	}
 
 	public QuestionType type() {
@@ -89,14 +116,6 @@ public class Question {
 		this.difficulty = difficulty;
 	}
 
-	public String sourceName() {
-		return sourceName;
-	}
-
-	public void setSourceName(String sourceName) {
-		this.sourceName = sourceName;
-	}
-
 	public LocalDateTime createdAt() {
 		return createdAt;
 	}
@@ -107,6 +126,10 @@ public class Question {
 
 	public List<QuestionOption> options() {
 		return options;
+	}
+
+	public List<Question> children() {
+		return children;
 	}
 
 	public QuestionStats stats() {

@@ -12,7 +12,9 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
@@ -35,7 +37,7 @@ public class QuestionExporter {
 					.append(csv(question.knowledgePoint())).append(',')
 					.append(csv(question.stats().totalCount())).append(',')
 					.append(csv(String.format("%.2f%%", question.stats().correctRate()))).append(',')
-					.append(csv(question.stats().distributionJson())).append('\n');
+					.append(csv(displayDistribution(question.stats().optionDistribution()))).append('\n');
 		}
 		Files.writeString(file, builder.toString(), StandardCharsets.UTF_8);
 	}
@@ -69,6 +71,11 @@ public class QuestionExporter {
 	}
 
 	private String optionsText(Question question) {
+		if (!question.children().isEmpty()) {
+			return question.children().stream()
+					.map(child -> child.displayOrder() + ". " + child.stem() + "\n" + optionsText(child) + "\n答案：" + nullSafe(child.answer()))
+					.collect(Collectors.joining("\n\n"));
+		}
 		return question.options().stream()
 				.map(option -> option.label() + ". " + option.content())
 				.collect(Collectors.joining("\n"));
@@ -77,6 +84,28 @@ public class QuestionExporter {
 	private String csv(Object value) {
 		String text = nullSafe(value == null ? "" : String.valueOf(value));
 		return "\"" + text.replace("\"", "\"\"") + "\"";
+	}
+
+	private String displayDistribution(Map<String, Integer> distribution) {
+		Map<String, Integer> display = new LinkedHashMap<>();
+		for (Map.Entry<String, Integer> entry : distribution.entrySet()) {
+			display.put(displayAnswerValue(entry.getKey()), entry.getValue());
+		}
+		return display.toString();
+	}
+
+	private String displayAnswerValue(String value) {
+		if (value == null) {
+			return "";
+		}
+		if ("Z".equalsIgnoreCase(value.trim())) {
+			return "空答";
+		}
+		int split = value.indexOf(':');
+		if (split > 0 && split < value.length() - 1 && "Z".equalsIgnoreCase(value.substring(split + 1).trim())) {
+			return value.substring(0, split + 1) + "空答";
+		}
+		return value;
 	}
 
 	private String nullSafe(String text) {

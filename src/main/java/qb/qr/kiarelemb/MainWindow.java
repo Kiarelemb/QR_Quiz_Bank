@@ -2,6 +2,9 @@ package qb.qr.kiarelemb;
 
 import qb.qr.kiarelemb.component.CenterPanel;
 import qb.qr.kiarelemb.menu.about.ExampleItem;
+import qb.qr.kiarelemb.menu.quiz.BackupDatabaseItem;
+import qb.qr.kiarelemb.menu.quiz.ImportAnswerItem;
+import qb.qr.kiarelemb.menu.quiz.ImportDocxItem;
 import qb.qr.kiarelemb.menu.type.SettingsItem;
 import qb.qr.kiarelemb.res.Info;
 import method.qr.kiarelemb.utils.QRLoggerUtils;
@@ -40,7 +43,7 @@ public class MainWindow extends QRFrame {
 		setTitleCenter();
 		setCloseButtonSystemExit();
 		quickKeyLoad();
-		QRComponentUtils.componentLoopToSetOpaque((JComponent) getContentPane(), !QRSwing.windowImageSet);
+//		QRComponentUtils.componentLoopToSetOpaque((JComponent) getContentPane(), !QRSwing.windowImageSet);
 	}
 
 	private void menuInit() {
@@ -48,6 +51,11 @@ public class MainWindow extends QRFrame {
 		QRButton quizMenu = this.titleMenuPanel.add("题库");
 		QRButton viewMenu = this.titleMenuPanel.add("视图");
 		QRButton aboutMenu = this.titleMenuPanel.add("关于");
+
+		// 题库菜单
+		quizMenu.add(ImportDocxItem.IMPORT_DOCX_ITEM);
+		quizMenu.add(ImportAnswerItem.IMPORT_ANSWER_ITEM);
+		quizMenu.add(BackupDatabaseItem.BACKUP_DATABASE_ITEM);
 
 		// 视图菜单
 		viewMenu.add(SettingsItem.SETTINGS_ITEM);

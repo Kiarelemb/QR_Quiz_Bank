@@ -33,6 +33,7 @@ public class Enter {
         logger.info("************************************** 项目开始启动 **************************************");
         logger.info("QRSwing 框架加载完毕，" + qcu.endAndGet());
         QRSwing.setWindowTitleMenu(true);
+        QRSwing.setWindowTransparency(1f);
         // 设置窗口图标
 //        QRSwing.windowIcon = Info.loadImage(Info.ICON_PNG_PATH);
 

@@ -1,6 +1,7 @@
 package qb.qr.kiarelemb.quiz.importer;
 
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
+import org.apache.poi.xwpf.usermodel.IBodyElement;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
@@ -31,90 +32,141 @@ public class DocxQuestionImporter {
 	public List<Question> parse(Path file) throws IOException {
 		try (InputStream input = Files.newInputStream(file); XWPFDocument document = new XWPFDocument(input)) {
 			List<Question> questions = new ArrayList<>();
-			for (XWPFTable table : document.getTables()) {
-				for (XWPFTableRow row : table.getRows()) {
-					Question question = parseRow(row, file.getFileName().toString());
-					if (question != null) {
-						questions.add(question);
-					}
+			StringBuilder context = new StringBuilder();
+			for (IBodyElement element : document.getBodyElements()) {
+				if (element instanceof XWPFParagraph paragraph) {
+					collectParagraph(paragraph, questions, context);
+				} else if (element instanceof XWPFTable table) {
+					parseTable(table, questions, context);
 				}
-			}
-			if (questions.isEmpty()) {
-				questions.addAll(parseParagraphs(document.getParagraphs(), file.getFileName().toString()));
 			}
 			return questions;
 		}
 	}
 
-	private Question parseRow(XWPFTableRow row, String sourceName) {
-		List<String> cells = row.getTableCells().stream()
-				.map(this::cellText)
-				.filter(text -> !text.isBlank())
-				.toList();
-		if (cells.size() < 2) {
-			return null;
+	private void collectParagraph(XWPFParagraph paragraph, List<Question> questions, StringBuilder context) {
+		String text = normalize(paragraph.getText());
+		if (text.isBlank()) {
+			return;
 		}
-		String number = "";
-		String stem = cells.get(0);
-		Matcher numberMatcher = NUMBER_PREFIX.matcher(stem);
-		if (numberMatcher.matches()) {
-			number = numberMatcher.group(1);
-			stem = numberMatcher.group(2);
-		} else if (cells.get(0).matches("\\d+")) {
-			number = cells.get(0);
-			stem = cells.get(1);
+		Matcher matcher = NUMBER_PREFIX.matcher(text);
+		if (matcher.matches() && !matcher.group(2).isBlank()) {
+			Question question = createQuestion(matcher.group(1), matcher.group(2));
+			questions.add(question);
+			context.setLength(0);
+			return;
 		}
-		if (stem == null || stem.isBlank()) {
-			return null;
+		if (!context.isEmpty()) {
+			context.append('\n');
 		}
+		context.append(text);
+	}
 
-		Question question = new Question();
-		question.setSourceId(number);
-		question.setSourceName(sourceName);
-		question.setStem(stem);
-		question.setType(QuestionType.CHOICE);
-
-		int optionStart = cells.get(0).matches("\\d+") ? 2 : 1;
-		for (int i = optionStart; i < cells.size(); i++) {
-			String raw = cells.get(i);
-			Matcher matcher = OPTION_PREFIX.matcher(raw);
-			String label = matcher.matches() ? matcher.group(1).toUpperCase() : String.valueOf((char) ('A' + question.options().size()));
-			String content = matcher.matches() ? matcher.group(2) : raw;
-			if (content != null && !content.isBlank()) {
-				question.options().add(new QuestionOption(label, content, false));
+	private void parseTable(XWPFTable table, List<Question> questions, StringBuilder context) {
+		Question current = null;
+		for (XWPFTableRow row : table.getRows()) {
+			List<String> cells = row.getTableCells().stream()
+					.map(this::cellText)
+					.filter(text -> !text.isBlank())
+					.toList();
+			if (cells.isEmpty()) {
+				continue;
+			}
+			RowQuestionStart start = readQuestionStart(cells);
+			if (start != null) {
+				current = createQuestion(start.number(), buildStem(start.stem(), context));
+				questions.add(current);
+				context.setLength(0);
+				for (int i = start.nextCellIndex(); i < cells.size(); i++) {
+					applyCell(current, cells.get(i));
+				}
+				continue;
+			}
+			if (current == null) {
+				appendContext(context, cells);
+				continue;
+			}
+			for (String cell : cells) {
+				applyCell(current, cell);
 			}
 		}
-		if (question.options().isEmpty()) {
-			question.setType(QuestionType.OTHER);
+	}
+
+	private RowQuestionStart readQuestionStart(List<String> cells) {
+		Matcher first = NUMBER_PREFIX.matcher(cells.get(0));
+		if (!first.matches()) {
+			return null;
 		}
+		String number = first.group(1);
+		String stem = first.group(2);
+		int next = 1;
+		if (stem.isBlank() && cells.size() > 1 && !isOption(cells.get(1))) {
+			stem = cells.get(1);
+			next = 2;
+		}
+		return new RowQuestionStart(number, stem, next);
+	}
+
+	private void applyCell(Question question, String raw) {
+		Matcher matcher = OPTION_PREFIX.matcher(raw);
+		if (matcher.matches()) {
+			String label = matcher.group(1).toUpperCase();
+			String content = matcher.group(2);
+			if (!content.isBlank()) {
+				question.options().add(new QuestionOption(label, content, false));
+			}
+			return;
+		}
+		if (!raw.isBlank()) {
+			String stem = question.stem();
+			question.setStem((stem == null || stem.isBlank()) ? raw : stem + "\n" + raw);
+		}
+	}
+
+	private Question createQuestion(String number, String stem) {
+		Question question = new Question();
+		question.setScope("校内小测");
+		question.setStem(stem == null || stem.isBlank() ? "第" + number + "题（题干未在表格中识别）" : stem);
+		question.setType(QuestionType.CHOICE);
 		return question;
 	}
 
-	private List<Question> parseParagraphs(List<XWPFParagraph> paragraphs, String sourceName) {
-		List<Question> questions = new ArrayList<>();
-		for (XWPFParagraph paragraph : paragraphs) {
-			String text = paragraph.getText();
-			if (text == null || text.isBlank()) {
-				continue;
-			}
-			Matcher matcher = NUMBER_PREFIX.matcher(text.trim());
-			if (!matcher.matches()) {
-				continue;
-			}
-			Question question = new Question();
-			question.setSourceId(matcher.group(1));
-			question.setStem(matcher.group(2));
-			question.setSourceName(sourceName);
-			question.setType(QuestionType.OTHER);
-			questions.add(question);
+	private String buildStem(String rowStem, StringBuilder context) {
+		if (rowStem != null && !rowStem.isBlank()) {
+			return rowStem;
 		}
-		return questions;
+		return context.toString().trim();
+	}
+
+	private void appendContext(StringBuilder context, List<String> cells) {
+		String text = String.join(" ", cells).trim();
+		if (text.isBlank()) {
+			return;
+		}
+		if (!context.isEmpty()) {
+			context.append('\n');
+		}
+		context.append(text);
+	}
+
+	private boolean isOption(String text) {
+		return OPTION_PREFIX.matcher(text).matches();
 	}
 
 	private String cellText(XWPFTableCell cell) {
-		return cell.getText()
+		return normalize(cell.getText());
+	}
+
+	private String normalize(String text) {
+		if (text == null) {
+			return "";
+		}
+		return text
 				.replace('\u00A0', ' ')
 				.replaceAll("\\s+", " ")
 				.trim();
+	}
+
+	private record RowQuestionStart(String number, String stem, int nextCellIndex) {
 	}
 }

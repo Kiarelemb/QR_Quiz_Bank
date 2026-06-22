@@ -15,6 +15,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 /**
  * @author Kiarelemb QR
@@ -30,6 +31,7 @@ public class QuestionRepository {
 				long id = insertQuestion(conn, question);
 				insertOptions(conn, id, question.options());
 				ensureStats(conn, id);
+				saveChildren(conn, id, question.children());
 				conn.commit();
 				question.setId(id);
 				return id;
@@ -48,6 +50,7 @@ public class QuestionRepository {
 					long id = insertQuestion(conn, question);
 					insertOptions(conn, id, question.options());
 					ensureStats(conn, id);
+					saveChildren(conn, id, question.children());
 					question.setId(id);
 				}
 				conn.commit();
@@ -58,25 +61,81 @@ public class QuestionRepository {
 		}
 	}
 
+	public void update(Question question) throws SQLException {
+		try (Connection conn = Database.connection()) {
+			conn.setAutoCommit(false);
+			try {
+					try (PreparedStatement ps = conn.prepareStatement("""
+							UPDATE questions SET
+							parent_id = ?, external_id = ?, display_order = ?, scope = ?, type = ?, stem = ?, answer = ?, analysis = ?,
+							knowledge_point = ?, difficulty = ?
+							WHERE id = ?
+							""")) {
+					if (question.parentId() == null) {
+						ps.setObject(1, null);
+					} else {
+						ps.setLong(1, question.parentId());
+					}
+					ps.setString(2, question.externalId());
+					ps.setInt(3, question.displayOrder());
+					ps.setString(4, question.scope());
+					ps.setString(5, question.type().name());
+					ps.setString(6, question.stem());
+					ps.setString(7, question.answer());
+					ps.setString(8, question.analysis());
+					ps.setString(9, question.knowledgePoint());
+					ps.setString(10, question.difficulty());
+					ps.setLong(11, question.id());
+					ps.executeUpdate();
+				}
+				try (PreparedStatement ps = conn.prepareStatement("DELETE FROM options WHERE question_id = ?")) {
+					ps.setLong(1, question.id());
+					ps.executeUpdate();
+				}
+				insertOptions(conn, question.id(), question.options());
+				ensureStats(conn, question.id());
+				try (PreparedStatement ps = conn.prepareStatement("DELETE FROM questions WHERE parent_id = ?")) {
+					ps.setLong(1, question.id());
+					ps.executeUpdate();
+				}
+				saveChildren(conn, question.id(), question.children());
+				conn.commit();
+			} catch (SQLException e) {
+				conn.rollback();
+				throw e;
+			}
+		}
+	}
+
+	public void delete(long questionId) throws SQLException {
+		try (Connection conn = Database.connection(); PreparedStatement ps = conn.prepareStatement("DELETE FROM questions WHERE id = ?")) {
+			ps.setLong(1, questionId);
+			ps.executeUpdate();
+		}
+	}
+
 	public List<Question> search(String keyword, SearchField field, boolean exact) throws SQLException {
 		String text = keyword == null ? "" : keyword.trim();
 		if (text.isEmpty()) {
-			return latest(80);
+			return latest(10);
 		}
 		String op = exact ? " = ? " : " LIKE ? ";
 		String value = exact ? text : "%" + text + "%";
 		String sql = switch (field) {
-			case STEM -> "SELECT DISTINCT q.* FROM questions q WHERE q.stem " + op + " ORDER BY q.id DESC LIMIT 200";
+			case STEM -> "SELECT DISTINCT q.* FROM questions q WHERE q.parent_id IS NULL AND q.stem " + op + " ORDER BY q.id DESC LIMIT 200";
 			case OPTIONS -> """
 					SELECT DISTINCT q.* FROM questions q
-					JOIN options o ON o.question_id = q.id
-					WHERE o.content %s ORDER BY q.id DESC LIMIT 200
+					LEFT JOIN questions child ON child.parent_id = q.id
+					JOIN options o ON o.question_id = q.id OR o.question_id = child.id
+					WHERE q.parent_id IS NULL AND o.content %s ORDER BY q.id DESC LIMIT 200
 					""".formatted(op);
-			case KNOWLEDGE_POINT -> "SELECT DISTINCT q.* FROM questions q WHERE q.knowledge_point " + op + " ORDER BY q.id DESC LIMIT 200";
+			case KNOWLEDGE_POINT -> "SELECT DISTINCT q.* FROM questions q WHERE q.parent_id IS NULL AND q.knowledge_point " + op + " ORDER BY q.id DESC LIMIT 200";
 			case ALL -> """
 					SELECT DISTINCT q.* FROM questions q
 					LEFT JOIN options o ON o.question_id = q.id
-					WHERE q.stem %1$s OR o.content %1$s OR q.knowledge_point %1$s
+					LEFT JOIN questions child ON child.parent_id = q.id
+					LEFT JOIN options child_o ON child_o.question_id = child.id
+					WHERE q.parent_id IS NULL AND (q.stem %1$s OR o.content %1$s OR q.knowledge_point %1$s OR child.stem %1$s OR child_o.content %1$s)
 					ORDER BY q.id DESC LIMIT 200
 					""".formatted(op);
 		};
@@ -85,6 +144,8 @@ public class QuestionRepository {
 				ps.setString(1, value);
 				ps.setString(2, value);
 				ps.setString(3, value);
+				ps.setString(4, value);
+				ps.setString(5, value);
 			} else {
 				ps.setString(1, value);
 			}
@@ -93,9 +154,17 @@ public class QuestionRepository {
 	}
 
 	public List<Question> latest(int limit) throws SQLException {
-		try (Connection conn = Database.connection(); PreparedStatement ps = conn.prepareStatement("SELECT * FROM questions ORDER BY id DESC LIMIT ?")) {
+		try (Connection conn = Database.connection(); PreparedStatement ps = conn.prepareStatement("SELECT * FROM questions WHERE parent_id IS NULL ORDER BY id DESC LIMIT ?")) {
 			ps.setInt(1, limit);
 			return fillChildren(conn, mapQuestions(ps.executeQuery()));
+		}
+	}
+
+	public int countTopLevel() throws SQLException {
+		try (Connection conn = Database.connection(); PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM questions WHERE parent_id IS NULL")) {
+			try (ResultSet rs = ps.executeQuery()) {
+				return rs.next() ? rs.getInt(1) : 0;
+			}
 		}
 	}
 
@@ -111,20 +180,22 @@ public class QuestionRepository {
 		}
 	}
 
-	public void recordAnswer(long questionId, String selectedOption, String examSessionId, String studentId) throws SQLException {
+	public void recordAnswer(long questionId, String selectedOption, String examSessionId) throws SQLException {
 		try (Connection conn = Database.connection()) {
 			conn.setAutoCommit(false);
 			try {
-				boolean correct = isCorrect(conn, questionId, selectedOption);
+				String answerValue = selectedOption == null ? "" : selectedOption.trim();
+				boolean correct = isCorrect(conn, questionId, answerValue);
 				try (PreparedStatement ps = conn.prepareStatement("""
-						INSERT INTO user_answers(question_id, selected_option, is_correct, exam_session_id, student_id)
-						VALUES (?, ?, ?, ?, ?)
+						INSERT INTO user_answers(question_id, answer_value, answer_kind, selected_option, is_correct, exam_session_id)
+						VALUES (?, ?, ?, ?, ?, ?)
 						""")) {
 					ps.setLong(1, questionId);
-					ps.setString(2, selectedOption);
-					ps.setInt(3, correct ? 1 : 0);
-					ps.setString(4, examSessionId);
-					ps.setString(5, studentId);
+					ps.setString(2, answerValue);
+					ps.setString(3, answerKind(conn, questionId, answerValue));
+					ps.setString(4, answerValue);
+					ps.setInt(5, correct ? 1 : 0);
+					ps.setString(6, examSessionId);
 					ps.executeUpdate();
 				}
 				rebuildStats(conn, questionId);
@@ -134,6 +205,21 @@ public class QuestionRepository {
 				throw e;
 			}
 		}
+	}
+
+	public Long findIdByExternalId(String externalId) throws SQLException {
+		if (externalId == null || externalId.isBlank()) {
+			return null;
+		}
+		try (Connection conn = Database.connection(); PreparedStatement ps = conn.prepareStatement("SELECT id FROM questions WHERE external_id = ?")) {
+			ps.setString(1, externalId.trim());
+			try (ResultSet rs = ps.executeQuery()) {
+				if (rs.next()) {
+					return rs.getLong("id");
+				}
+			}
+		}
+		return null;
 	}
 
 	public void recordImportSession(String sourceFile, String importType, int importedCount) throws SQLException {
@@ -149,17 +235,23 @@ public class QuestionRepository {
 
 	private long insertQuestion(Connection conn, Question question) throws SQLException {
 		try (PreparedStatement ps = conn.prepareStatement("""
-				INSERT INTO questions(source_id, type, stem, answer, analysis, knowledge_point, difficulty, source_name)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				INSERT INTO questions(parent_id, external_id, display_order, scope, type, stem, answer, analysis, knowledge_point, difficulty)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				""", Statement.RETURN_GENERATED_KEYS)) {
-			ps.setString(1, question.sourceId());
-			ps.setString(2, question.type().name());
-			ps.setString(3, question.stem());
-			ps.setString(4, question.answer());
-			ps.setString(5, question.analysis());
-			ps.setString(6, question.knowledgePoint());
-			ps.setString(7, question.difficulty());
-			ps.setString(8, question.sourceName());
+			if (question.parentId() == null) {
+				ps.setObject(1, null);
+			} else {
+				ps.setLong(1, question.parentId());
+			}
+			ps.setString(2, question.externalId());
+			ps.setInt(3, question.displayOrder());
+			ps.setString(4, question.scope());
+			ps.setString(5, question.type().name());
+			ps.setString(6, question.stem());
+			ps.setString(7, question.answer());
+			ps.setString(8, question.analysis());
+			ps.setString(9, question.knowledgePoint());
+			ps.setString(10, question.difficulty());
 			ps.executeUpdate();
 			try (ResultSet rs = ps.getGeneratedKeys()) {
 				if (rs.next()) return rs.getLong(1);
@@ -183,6 +275,21 @@ public class QuestionRepository {
 		}
 	}
 
+	private void saveChildren(Connection conn, long parentId, List<Question> children) throws SQLException {
+		int order = 1;
+		for (Question child : children) {
+			child.setParentId(parentId);
+			if (child.displayOrder() <= 0) {
+				child.setDisplayOrder(order);
+			}
+			long childId = insertQuestion(conn, child);
+			insertOptions(conn, childId, child.options());
+			ensureStats(conn, childId);
+			child.setId(childId);
+			order++;
+		}
+	}
+
 	private void ensureStats(Connection conn, long questionId) throws SQLException {
 		try (PreparedStatement ps = conn.prepareStatement("""
 				INSERT OR IGNORE INTO question_stats(question_id, total_count, correct_count, option_distribution)
@@ -197,13 +304,13 @@ public class QuestionRepository {
 		QuestionStats stats = new QuestionStats();
 		stats.setQuestionId(questionId);
 		try (PreparedStatement ps = conn.prepareStatement("""
-				SELECT selected_option, COUNT(*) count, SUM(is_correct) correct_count
-				FROM user_answers WHERE question_id = ? GROUP BY selected_option
+				SELECT answer_value, COUNT(*) count, SUM(is_correct) correct_count
+				FROM user_answers WHERE question_id = ? GROUP BY answer_value
 				""")) {
 			ps.setLong(1, questionId);
 			try (ResultSet rs = ps.executeQuery()) {
 				while (rs.next()) {
-					String selected = rs.getString("selected_option");
+					String selected = rs.getString("answer_value");
 					int count = rs.getInt("count");
 					stats.optionDistribution().put(selected, count);
 					stats.setTotalCount(stats.totalCount() + count);
@@ -234,13 +341,76 @@ public class QuestionRepository {
 			ps.setLong(1, questionId);
 			ps.setString(2, selectedOption);
 			try (ResultSet rs = ps.executeQuery()) {
-				return rs.next() && rs.getInt(1) > 0;
+				if (rs.next() && rs.getInt(1) > 0) {
+					return true;
+				}
 			}
 		}
+		try (PreparedStatement ps = conn.prepareStatement("SELECT answer FROM questions WHERE id = ?")) {
+			ps.setLong(1, questionId);
+			try (ResultSet rs = ps.executeQuery()) {
+				if (rs.next()) {
+					String answer = rs.getString("answer");
+					return normalizeAnswer(answer).equals(normalizeAnswer(selectedOption));
+				}
+			}
+		}
+		return false;
+	}
+
+	private String answerKind(Connection conn, long questionId, String answerValue) throws SQLException {
+		try (PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM options WHERE question_id = ? AND label = ?")) {
+			ps.setLong(1, questionId);
+			ps.setString(2, answerValue);
+			try (ResultSet rs = ps.executeQuery()) {
+				if (rs.next() && rs.getInt(1) > 0) {
+					return "OPTION";
+				}
+			}
+		}
+		return "TEXT";
+	}
+
+	private String normalizeAnswer(String answer) {
+		return answer == null ? "" : answer.trim().replaceAll("\\s+", "").toUpperCase();
 	}
 
 	private List<Question> fillChildren(Connection conn, List<Question> questions) throws SQLException {
 		for (Question question : questions) {
+			fillQuestionDetails(conn, question);
+			try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM questions WHERE parent_id = ? ORDER BY display_order, id")) {
+				ps.setLong(1, question.id());
+				try (ResultSet rs = ps.executeQuery()) {
+					List<Question> children = mapQuestions(rs);
+					for (Question child : children) {
+						fillQuestionDetails(conn, child);
+						question.children().add(child);
+					}
+				}
+			}
+			if (!question.children().isEmpty() && question.stats().totalCount() == 0) {
+				question.setStats(aggregateChildStats(question));
+			}
+		}
+		return questions;
+	}
+
+	private QuestionStats aggregateChildStats(Question question) {
+		QuestionStats stats = new QuestionStats();
+		stats.setQuestionId(question.id());
+		for (Question child : question.children()) {
+			QuestionStats childStats = child.stats();
+			stats.setTotalCount(stats.totalCount() + childStats.totalCount());
+			stats.setCorrectCount(stats.correctCount() + childStats.correctCount());
+			for (Map.Entry<String, Integer> entry : childStats.optionDistribution().entrySet()) {
+				String key = child.displayOrder() + ":" + entry.getKey();
+				stats.optionDistribution().put(key, entry.getValue());
+			}
+		}
+		return stats;
+	}
+
+	private void fillQuestionDetails(Connection conn, Question question) throws SQLException {
 			try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM options WHERE question_id = ? ORDER BY label")) {
 				ps.setLong(1, question.id());
 				try (ResultSet rs = ps.executeQuery()) {
@@ -268,8 +438,6 @@ public class QuestionRepository {
 					}
 				}
 			}
-		}
-		return questions;
 	}
 
 	private List<Question> mapQuestions(ResultSet rs) throws SQLException {
@@ -277,14 +445,19 @@ public class QuestionRepository {
 		while (rs.next()) {
 			Question question = new Question();
 			question.setId(rs.getLong("id"));
-			question.setSourceId(rs.getString("source_id"));
-			question.setType(QuestionType.valueOf(rs.getString("type")));
+			long parentId = rs.getLong("parent_id");
+			if (!rs.wasNull()) {
+				question.setParentId(parentId);
+			}
+			question.setExternalId(rs.getString("external_id"));
+			question.setDisplayOrder(rs.getInt("display_order"));
+			question.setScope(rs.getString("scope"));
+			question.setType(QuestionType.fromTitle(rs.getString("type")));
 			question.setStem(rs.getString("stem"));
 			question.setAnswer(rs.getString("answer"));
 			question.setAnalysis(rs.getString("analysis"));
 			question.setKnowledgePoint(rs.getString("knowledge_point"));
 			question.setDifficulty(rs.getString("difficulty"));
-			question.setSourceName(rs.getString("source_name"));
 			String createdAt = rs.getString("created_at");
 			if (createdAt != null && !createdAt.isBlank()) {
 				question.setCreatedAt(LocalDateTime.parse(createdAt.replace(' ', 'T')));

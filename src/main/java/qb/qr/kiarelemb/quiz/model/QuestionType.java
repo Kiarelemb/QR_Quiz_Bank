@@ -10,8 +10,8 @@ public enum QuestionType {
 	CHOICE("选择题"),
 	SENTENCE_BLANK("单句填空题"),
 	READING("阅读题"),
-	PASSAGE_BLANK("语篇填空题"),
 	CLOZE("完型填空题"),
+	PASSAGE_BLANK("语篇填空题"),
 	OTHER("其他");
 
 	private final String title;
